@@ -232,11 +232,16 @@ def held_out_psnr(work):
     return round(float(np.mean(scores)), 1) if scores else None
 
 
-def train(work, steps, max_splats, alpha_weight=1.0, sh_degree=3, progress=None):
+# how readily Brush adds splats: gradient threshold and share of the candidates. On five orbits "fine" scored 25.7 dB with 149,000 splats, "normal" 25.1 dB with 40,000
+GROWTH = {"normal": (4e-5, 0.1), "fine": (1e-5, 0.2)}
+
+
+def train(work, steps, max_splats, alpha_weight=1.0, sh_degree=3, detail="normal", progress=None):
     """Returns the held-out PSNR. Brush only reports progress to a terminal, so give it one."""
     cmd = [ROOT / "tools/brush/brush_app", work, "--total-steps", steps, "--max-splats", max_splats, "--growth-stop-iter", steps // 2,
            "--export-every", steps, "--export-path", work, "--export-name", "splat.ply", "--eval-split-every", 10, "--eval-every", steps,
-           "--eval-save-to-disk", "--match-alpha-weight", alpha_weight, "--sh-degree", sh_degree]
+           "--eval-save-to-disk", "--match-alpha-weight", alpha_weight, "--sh-degree", sh_degree,
+           "--growth-grad-threshold", GROWTH[detail][0], "--growth-select-fraction", GROWTH[detail][1]]
     master, slave = pty.openpty()
     proc = subprocess.Popen([str(c) for c in cmd], stdout=slave, stderr=slave, stdin=subprocess.DEVNULL, cwd=work, env=os.environ | {"TERM": "xterm", "COLUMNS": "200"})
     os.close(slave)
@@ -271,6 +276,7 @@ if __name__ == "__main__":
     p.add_argument("runs", nargs="+")
     p.add_argument("--steps", type=int, default=7000)
     p.add_argument("--max-splats", type=int, default=500000)
+    p.add_argument("--detail", choices=GROWTH, default="fine", help="fine adds more, smaller splats: sharper, but a larger file")
     p.add_argument("--threads", type=int, default=THREADS)
     p.add_argument("--cameras-only", action="store_true")
     p.add_argument("--server", default="http://127.0.0.1:8188")
@@ -286,5 +292,5 @@ if __name__ == "__main__":
     print(f"cameras: {time.time() - t:.0f}s")
     if not a.cameras_only:
         t = time.time()
-        print(f"held-out PSNR on the person: {train(work, a.steps, a.max_splats)} dB")
+        print(f"held-out PSNR on the person: {train(work, a.steps, a.max_splats, detail=a.detail)} dB")
         print(f"training: {time.time() - t:.0f}s -> {work / 'splat.ply'}")

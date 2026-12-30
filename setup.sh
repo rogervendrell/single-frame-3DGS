@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install everything on this machine: ComfyUI, the warp node, Brush, Python packages and the models (about 45 GB).
+# Install everything on this machine: ComfyUI, the warp node, Brush, Python packages and the models (about 50 GB).
 # Safe to stop and re-run: finished parts are skipped, partial downloads resume.
 #   ./setup.sh           everything
 #   ./setup.sh code      programs and packages only

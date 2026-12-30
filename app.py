@@ -685,7 +685,7 @@ def queue_splat(p, orbits, body, rounds=None):
     s = {"id": new_id("splat"), "created": time.time(), "state": "waiting", "orbits": [o["id"] for o in orbits],
          "labels": ["main" if o["kind"] == "main" else signed(o["elevation"]) for o in orbits], "steps": number(body, "steps", 12000, 1000, 60000),
          "max_splats": number(body, "max_splats", 500000, 10000, 3000000), "sh_degree": number(body, "sh_degree", 3, 0, 3),
-         "edge_weight": number(body, "edge_weight", 1.0, 0, 20, float), "tidy": bool(body.get("tidy", True)),
+         "edge_weight": number(body, "edge_weight", 1.0, 0, 20, float), "detail": "normal" if body.get("detail") == "normal" else "fine", "tidy": bool(body.get("tidy", True)),
          "excluded": {o["id"]: o.get("excluded", []) for o in orbits}}
     # the slow camera step depends only on the frames, so an earlier splat of the same frames can lend its cameras
     same = [x for x in p.data["splats"] if x["state"] == "ready" and sorted(x["orbits"]) == sorted(s["orbits"]) and x.get("excluded") == s["excluded"]
@@ -694,7 +694,7 @@ def queue_splat(p, orbits, body, rounds=None):
     p.save()
     n = len(orbits)
     Q.add(f"Splat from {n} orbit{'s' * (n > 1)} · {p.data['name']}", f"splat-{n}-{s['steps']}-{bool(same)}", (0 if same else 1.9 * n ** 1.5) + 0.5 * n + 2.8 * s["steps"] / 12000,
-          {k: s[k] for k in ("orbits", "excluded", "steps", "max_splats", "sh_degree", "edge_weight", "tidy")}
+          {k: s[k] for k in ("orbits", "excluded", "steps", "max_splats", "sh_degree", "edge_weight", "detail", "tidy")}
           | {"kind": "splat", "project": p.id, "splat": s["id"], "main": main["id"], "reuse_cameras": same[-1]["id"] if same else None, "rounds": rounds,
              "heights": {o["id"]: o.get("elevation", 0) for o in orbits}})
     return s

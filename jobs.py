@@ -261,7 +261,7 @@ def train_splat(j):
             "view": splat.viewer_camera(rec, j["main"]), "heights": splat.orbit_heights(rec, j["main"], [o for o in runs if placed[o] > 20])}
     say("Training the splat", 0)
     t = time.time()
-    info["psnr"] = splat.train(work, j["steps"], j["max_splats"], alpha_weight=j["edge_weight"], sh_degree=j["sh_degree"], progress=lambda x: say("Training the splat", x))
+    info["psnr"] = splat.train(work, j["steps"], j["max_splats"], alpha_weight=j["edge_weight"], sh_degree=j["sh_degree"], detail=j.get("detail", "normal"), progress=lambda x: say("Training the splat", x))
     info["train_seconds"] = round(time.time() - t)
     if j.get("rounds") and (info["psnr"] or 0) < 15:  # nobody is watching, so don't build hours of work on a splat that fell apart
         raise Failed("The splat doesn't resemble its own orbits, so the rounds stop here. Check the orbits it was made from.")

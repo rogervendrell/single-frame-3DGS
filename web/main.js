@@ -604,10 +604,11 @@ function splatView() {
   const list = h("div", { class: "stack" }), start = h("button", { class: "primary" }), time = h("p", { class: "dim small num" }), none = h("p", { class: "note" }, "You need a finished main orbit whose frames are still on disk. ", h("button", { class: "plain", onclick: () => go(P.id, "main") }, "Go to the main orbit"));
   const steps = h("select", {}, h("option", { value: 3000 }, "Quick look, 3,000 steps"), h("option", { value: 12000 }, "Standard, 12,000 steps"), h("option", { value: 30000 }, "Long, 30,000 steps")), max = h("input", { type: "number", min: 10000, max: 3000000, step: 10000, value: 500000 });
   steps.value = 12000;
+  const detail = h("select", {}, h("option", { value: "fine" }, "Fine, sharper and a larger file"), h("option", { value: "normal" }, "Normal, about a quarter of the size"));
   const edge = h("input", { type: "number", min: 0, max: 20, step: 0.1, value: 1 }), sh = h("select", {}, h("option", { value: 3 }, "Full, highlights follow the viewer"), h("option", { value: 1 }, "Low"), h("option", { value: 0 }, "None, smallest file")), tidy = h("input", { type: "checkbox", checked: true });
   const usable = () => P.orbits.filter((o) => o.state === "ready" && !o.frames_deleted);
   const chosen = () => usable().filter((o) => picked.has(o.id));
-  start.onclick = act(async () => { await api(`projects/${P.id}/splats`, { orbits: chosen().map((o) => o.id), steps: +steps.value, max_splats: +max.value, edge_weight: +edge.value, sh_degree: +sh.value, tidy: tidy.checked }); toast("Added to the queue."); });
+  start.onclick = act(async () => { await api(`projects/${P.id}/splats`, { orbits: chosen().map((o) => o.id), steps: +steps.value, max_splats: +max.value, edge_weight: +edge.value, detail: detail.value, sh_degree: +sh.value, tidy: tidy.checked }); toast("Added to the queue."); });
   const paint = () => {
     const c = chosen(), mains = c.filter((o) => o.kind === "main"), n = c.length;
     start.disabled = mains.length !== 1; start.textContent = `Train splat from ${plural(n, "orbit")}`;
@@ -648,7 +649,7 @@ function splatView() {
   const cards = h("div", { class: "cards", style: "grid-template-columns:repeat(auto-fill,minmax(330px,1fr))" });
   const form = h("div", { class: "panel two" }, h("div", { class: "stack" }, h("h2", {}, "Orbits to use"), list), h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "Training length"), steps),
     h("label", { class: "check" }, tidy, h("span", {}, "Delete working files afterwards", h("br"), h("span", { class: "dim small" }, "Saves a few hundred MB per splat. The orbits and the splat are kept."))),
-    h("details", {}, h("summary", {}, "More options"), h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "Most splats allowed"), max), h("label", { class: "field" }, h("span", {}, "Outline strictness"), edge, h("span", { class: "dim small" }, "Higher removes more of the dark fringe around the person. Too high eats into fine hair.")), h("label", { class: "field" }, h("span", {}, "Reflections"), sh))), h("div", { class: "row" }, start), time));
+    h("details", {}, h("summary", {}, "More options"), h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "Detail"), detail), h("label", { class: "field" }, h("span", {}, "Most splats allowed"), max), h("label", { class: "field" }, h("span", {}, "Outline strictness"), edge, h("span", { class: "dim small" }, "Higher removes more of the dark fringe around the person. Too high eats into fine hair.")), h("label", { class: "field" }, h("span", {}, "Reflections"), sh))), h("div", { class: "row" }, start), time));
   return {
     el: h("div", { class: "stack" }, none, form, cards, stage),
     close: shut,
