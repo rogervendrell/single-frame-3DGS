@@ -44,14 +44,14 @@ The page learns the times of your machine and uses them for its estimates.
 - Linux with systemd (made on Ubuntu 24.04, Python 3.12). Windows and macOS won't work as is.
 - NVIDIA graphics card with 8 GB or more and a recent driver (580 here).
 - 16 GB RAM **and at least 12 GB of swap**. The models don't fit in 16 GB alone. Check with `free -h`.
-- About 60 GB of free disk space, plus roughly 0.1 GB per orbit. An SSD matters a lot.
+- About 56 GB of free disk space, plus roughly 0.1 GB per orbit. An SSD matters a lot.
 - `sudo apt install git curl python3-venv xz-utils`
 
 **Steps**
 
 ```bash
 # copy this folder over (you can leave out ComfyUI/, venv/ and tools/), then inside it:
-./setup.sh          # about 58 GB in total; safe to stop and re-run
+./setup.sh          # about 54 GB in total; safe to stop and re-run
 ./start.sh
 ```
 
