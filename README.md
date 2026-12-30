@@ -1,13 +1,8 @@
 # Single-frame 3D Gaussian Splatting
 
 Turns one photo of a person into a static 3D Gaussian splat (.ply), locally, through a  web app where you monitor every step.
-```
-photo ─► cut-out ─► main orbit ─► splat ─► extra orbits ─► better splat
-         BiRefNet   MiniMax H3    COLMAP   MiniMax H3        │
-                    + ORB360      + Brush  + CrossView       │
-                                    ▲      + Turbo Fusion    │
-                                    └────── next round ◄─────┘
-```
+
+![One photo is cut out, a video model films a full turn around the person, and a first splat is trained on it. That splat guides extra orbits from above and below, a better splat is trained on all of them, and it can guide another round.](docs/pipeline.svg)
 
 A video model films a full turn around the person, and a first splat is trained on it. That splat is then filmed from other camera heights, and those rough films guide the video model to new, clean turns. A new splat is trained on all of them, and it can guide even steeper heights. The sides the photo doesn't show are invented, so expect a believable person, not a measurement.
 
