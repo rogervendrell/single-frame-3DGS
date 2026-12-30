@@ -22,7 +22,7 @@ Each photo is a project. The pencil and bin next to its name in the left column 
 
 A few bad frames don't ruin an orbit: leave them out in *Inspect frames*.
 
-| Step (RTX 3060 Ti 8 GB, 16 GB RAM) | Time |
+| Step | Time<br>(RTX 3060 Ti 8 GB, 16 GB RAM) |
 |---|---|
 | Cut-out | under 1 min |
 | Main orbit, 640×1216 | 11 min + about 3 min camera check |
