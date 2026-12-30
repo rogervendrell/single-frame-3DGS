@@ -43,14 +43,17 @@ def build_images(runs, work, skip={}):
     """RGBA frames for training, plus eroded masks so COLMAP ignores backdrop and outline.
 
     runs: {folder name in the dataset: folder of finished frames}; skip: {folder name: frame numbers to leave out}
+    Returns how many frames each full turn has, which solve_cameras needs to line the orbits up.
     """
     import cv2
     if not isinstance(runs, dict):
         runs = {r: OUT / r for r in runs}
+    turns = {}
     for run, src in runs.items():
         (work / "images" / run).mkdir(parents=True)
         (work / "colmap_masks" / run).mkdir(parents=True)
         frames = sorted(src.glob("frame_*.png"))
+        turns[Path(run).name] = len(frames)
         masks = sorted(src.glob("mask_*.png"))
 
         def one(f, m):
@@ -63,9 +66,93 @@ def build_images(runs, work, skip={}):
         with ThreadPoolExecutor(THREADS) as pool:
             for job in [pool.submit(one, f, m) for f, m in zip(frames, masks, strict=True) if frame_number(f.name) not in skip.get(run, ())]:
                 job.result()
+    return turns
 
 
-def solve_cameras(work, threads, reach=10):
+def image_pairs(files, turns, heights={}, reach=30, climb=45):
+    """Which frames to compare. Every orbit turns in step, so only frames filmed from about the same side can overlap: at most `reach` degrees
+    apart around the person, and `climb` degrees in height where the heights are known. files: "<orbit>/<name>"; turns: frames per full turn."""
+    at = [(f, (frame_number(f) - 1) / max(turns.get(f.split("/")[0], 124) - 1, 1) * 360, heights.get(f.split("/")[0])) for f in sorted(files)]
+    out = []
+    for i, (x, ax, hx) in enumerate(at):
+        for y, ay, hy in at[i + 1:]:
+            if abs((ax - ay + 180) % 360 - 180) <= reach and (hx is None or hy is None or abs(hx - hy) <= climb):
+                out.append((x, y))
+    return out
+
+
+def save_cameras(path, cameras, main=None):
+    """cameras: {frame number: (R, eye)}, focal length and picture size. main: where the main orbit's cameras stood, if this orbit was planned from a splat."""
+    poses, focal, width, height = cameras
+    j = lambda p: {str(k): [np.asarray(R).tolist(), np.asarray(eye).tolist()] for k, (R, eye) in p.items()}
+    path.write_text(json.dumps({"focal": focal, "width": width, "height": height, "poses": j(poses)} | ({"main": j(main)} if main else {})))
+
+
+def orbit_cameras(rec, run):
+    ims = [i for i in rec.images.values() if i.name.startswith(run + "/") and i.has_pose]
+    cam = rec.cameras[ims[0].camera_id]
+    return {frame_number(i.name): (i.cam_from_world().rotation.matrix(), i.projection_center()) for i in ims}, float(cam.params[0]), cam.width, cam.height
+
+
+def known_cameras(orbits, main):
+    """What is known beforehand: the main orbit was measured on its own, and a guided orbit follows the path its splat was filmed along.
+    orbits: {name: folder}. Returns {name: ({frame: (R, eye)}, focal, width)} in the main orbit's space, or {} if the main orbit has no measurement."""
+    files = {o: json.loads((d / "cameras.json").read_text()) for o, d in orbits.items() if (d / "cameras.json").exists()}
+    if main not in files:
+        return {}
+    read = lambda p: {int(k): (np.array(R), np.array(eye)) for k, (R, eye) in p.items()}
+    home, out = read(files[main]["poses"]), {}
+    for o, f in files.items():
+        poses = read(f["poses"])
+        if o != main:  # that splat had its own scale and orientation: line up the main orbit's cameras, which both know
+            same = [k for k in read(f["main"]) if k in home]
+            A, B = (np.array([p[k][1] for k in same]) for p in (read(f["main"]), home))
+            a, b = A - A.mean(0), B - B.mean(0)
+            U, S, Vt = np.linalg.svd(b.T @ a)
+            D = np.diag([1, 1, np.sign(np.linalg.det(U @ Vt))])
+            turn, scale = U @ D @ Vt, (S * np.diag(D)).sum() / (a ** 2).sum()
+            poses = {k: (R @ turn.T, scale * turn @ (eye - A.mean(0)) + B.mean(0)) for k, (R, eye) in poses.items()}
+        out[o] = (poses, f["focal"], f["width"])
+    return out
+
+
+def refine_known(work, known, threads):
+    """Start from the known cameras and only adjust them to the pictures, instead of discovering everything from scratch."""
+    db = pycolmap.Database.open(work / "database.db")
+    cams, images = {c.camera_id: c for c in db.read_all_cameras()}, db.read_all_images()
+    db.close()
+    rec, added = pycolmap.Reconstruction(), set()
+    for im in images:
+        orbit, frame = im.name.split("/")[0], frame_number(im.name)
+        if orbit not in known or frame not in known[orbit][0]:
+            continue
+        poses, focal, width = known[orbit]
+        if im.camera_id not in added:
+            cam = cams[im.camera_id]
+            p = cam.params
+            p[0] = focal * cam.width / width
+            cam.params = p
+            rec.add_camera_with_trivial_rig(cam)
+            added.add(im.camera_id)
+        R, eye = poses[frame]
+        rec.add_image_with_trivial_frame(pycolmap.Image(name=im.name, camera_id=im.camera_id, image_id=im.image_id), pycolmap.Rigid3d(pycolmap.Rotation3d(R), -R @ eye))
+    out = work / "known"
+    out.mkdir()
+    opt, ba = pycolmap.IncrementalPipelineOptions(), pycolmap.BundleAdjustmentOptions()
+    opt.num_threads = threads
+    ba.ceres.loss_function_type, ba.print_summary = pycolmap.LossFunctionType.SOFT_L1, False
+    for _ in range(3):  # better cameras confirm more points, and more points give better cameras
+        rec = pycolmap.triangulate_points(rec, work / "database.db", work / "images", out, clear_points=True, options=opt)
+        pycolmap.bundle_adjustment(rec, ba)
+    rec = pycolmap.triangulate_points(rec, work / "database.db", work / "images", out, clear_points=True, options=opt)
+    for im in list(rec.images.values()):  # a picture that shares almost nothing with the others doesn't show the same person
+        if im.has_pose and im.num_points3D < 30:
+            rec.deregister_frame(im.frame_id)
+    rec.write(out)
+    return rec
+
+
+def solve_cameras(work, threads, turns={}, heights={}, known={}):
     db = work / "database.db"
     reader = pycolmap.ImageReaderOptions(mask_path=str(work / "colmap_masks"), camera_model="SIMPLE_PINHOLE")
     ext = pycolmap.FeatureExtractionOptions()
@@ -73,26 +160,29 @@ def solve_cameras(work, threads, reach=10):
     pycolmap.extract_features(db, work / "images", camera_mode=pycolmap.CameraMode.PER_FOLDER, reader_options=reader, extraction_options=ext)
     match = pycolmap.FeatureMatchingOptions()
     match.num_threads = threads
-    # every orbit turns in step, so frame k of one orbit only overlaps frames near k of the others (wrapping at 360 degrees)
-    frames = {}
-    for f in (work / "images").rglob("*.png"):
-        frames.setdefault(frame_number(f.name) - 1, []).append(f"{f.parent.name}/{f.name}")
-    turn = max(124, max(frames) + 1)
-    pairs = {tuple(sorted((x, y))) for k in frames for d in range(reach + 1) for x in frames[k] for y in frames.get((k + d) % turn, []) if x != y}
-    (work / "pairs.txt").write_text("".join(f"{x} {y}\n" for x, y in sorted(pairs)))
+    pairs = image_pairs([f"{f.parent.name}/{f.name}" for f in (work / "images").rglob("*.png")], turns, heights)
+    (work / "pairs.txt").write_text("".join(f"{x} {y}\n" for x, y in pairs))
     pycolmap.match_image_pairs(db, matching_options=match, pairing_options=pycolmap.ImportedPairingOptions(match_list_path=work / "pairs.txt"))
     opt = pycolmap.IncrementalPipelineOptions()
     opt.num_threads = threads
     (work / "sfm").mkdir()
-    models = pycolmap.incremental_mapping(db, work / "images", work / "sfm", options=opt)
-    if not models:
-        raise SystemExit("COLMAP could not find any camera positions")
-    best = max(models.values(), key=lambda m: m.num_reg_images())
+    best = refine_known(work, known, threads) if known else None
+    if best is None or set(turns) - set(known):  # orbits without known cameras are added to the known ones
+        total, tries = len(list((work / "images").rglob("*.png"))), []
+        for seed in range(3):  # it starts from a random pair and now and then gets stuck on a bad one; another start usually works
+            opt.random_seed = opt.mapper.random_seed = seed
+            (work / "sfm" / str(seed)).mkdir()
+            tries += pycolmap.incremental_mapping(db, work / "images", work / "sfm" / str(seed), options=opt, input_path=work / "known" if best else "").values()
+            if any(m.num_reg_images() >= 0.95 * total and m.num_points3D() > 60 * total for m in tries):
+                break
+        if not tries:
+            raise SystemExit("COLMAP could not find any camera positions")
+        best = max(tries, key=lambda m: (round(m.num_reg_images() / total, 1), m.num_points3D()))
     (work / "sparse/0").mkdir(parents=True)
     best.write(work / "sparse/0")
     total = len(list((work / "images").rglob("*.png")))
     placed = {d.name: sum(im.name.startswith(d.name + "/") for im in best.images.values() if im.has_pose) for d in (work / "images").iterdir()}
-    print(json.dumps({"placed_per_orbit": placed, "models": len(models), "frames_placed": best.num_reg_images(), "frames_total": total, "points": best.num_points3D(),
+    print(json.dumps({"placed_per_orbit": placed, "known": sorted(known), "frames_placed": best.num_reg_images(), "frames_total": total, "points": best.num_points3D(),
                       "reprojection_error_px": round(best.compute_mean_reprojection_error(), 2)}))
     return best
 
@@ -191,8 +281,8 @@ if __name__ == "__main__":
     for r in a.runs:
         make_masks(r, a.server)
     t = time.time()
-    build_images(a.runs, work)
-    solve_cameras(work, a.threads)
+    turns = build_images(a.runs, work)
+    solve_cameras(work, a.threads, turns)
     print(f"cameras: {time.time() - t:.0f}s")
     if not a.cameras_only:
         t = time.time()

@@ -51,6 +51,9 @@ if [ "$what" != code ]; then
   model background_removal/birefnet.safetensors Comfy-Org/BiRefNet background_removal/birefnet.safetensors || bad=1
   model geometry_estimation/moge_2_vitl_normal_fp16.safetensors Comfy-Org/MoGe geometry_estimation/moge_2_vitl_normal_fp16.safetensors || bad=1
   for f in minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors; do model loras/$f $T $f || bad=1; done
+  # for orbits guided by a splat; the full version, or on request the 0.8 GB one: FUSION=lite ./setup.sh models
+  f=minimax_h3_ref2v_turbo_fusion_4step_v1.0_pruned_comfyui.safetensors; [ "$FUSION" = lite ] && f=minimax_h3_ref2v_turbo_fusion_4step_v1.0_lite_r32_pruned_comfyui.safetensors
+  model loras/$f lightx2v/Minimax-H3-Turbo-Fusion pruned/$f || bad=1
   f=minimax_h3_orb360_step1500.safetensors; model loras/$f MATLOWAI/MiniMax-H3-ORB360-CardSpin $f || bad=1
   f=MiniMax-H3_Ref2VA-LoRA-CrossView-Warp_v1_3500.safetensors; model loras/$f Cseti/MiniMax-H3_Ref2VA-LoRA-CrossView-Warp_v1 $f || bad=1
   f=vae/minimax_h3_video_vae_int8_convrot.safetensors; model $f $C $f || bad=1

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-import crossview, orbit
+import crossview, guided, orbit
 
 ROOT = Path(__file__).resolve().parent
 PROJECTS = ROOT / "projects"
@@ -132,10 +132,10 @@ def main_orbit(j):
     fresh_dir(d)
     (d / "input.png").write_bytes(keep)
     start_comfy(True)
-    a = SimpleNamespace(image=rel(d / "input.png") + " [output]", name=rel(d), grey=False, width=j["width"], height=j["height"], length=124,
+    a = SimpleNamespace(image=rel(d / "input.png") + " [output]", name=rel(d), grey=False, width=j["width"], height=j["height"], length=j.get("length", 124),
                         steps=j["steps"], model="int8", turbo=1.0, seed=j["seed"])
     run_comfy(orbit.workflow(a, j["prompt"]), VIDEO_LABELS)
-    return finish_orbit(d) | try_measure(d)
+    return finish_orbit(d, j.get("length", 124)) | try_measure(d)
 
 
 def try_measure(d):
@@ -149,10 +149,10 @@ def measure(j):
     return measure_orbit(PROJECTS / j["project"] / "orbits" / j["orbit"])
 
 
-def finish_orbit(d):
+def finish_orbit(d, expected=124):
     frames = len(list(d.glob("frame_*.png")))
-    if frames != 124:
-        raise Failed(f"Expected 124 frames but found {frames}")
+    if frames != expected:
+        raise Failed(f"Expected {expected} frames but found {frames}")
     return {"frames": frames}
 
 
@@ -165,8 +165,9 @@ def measure_orbit(d):
     fresh_dir(work)
     try:
         say("Working out the camera path")
-        splat.build_images({"main": d}, work)
-        rec = splat.solve_cameras(work, splat.THREADS)
+        turns = splat.build_images({"main": d}, work)
+        rec = splat.solve_cameras(work, splat.THREADS, turns)
+        splat.save_cameras(d / "cameras.json", splat.orbit_cameras(rec, "main"))
         ims, centre, axis = splat.orbit_geometry(rec, "main")
         cam = rec.cameras[ims[0].camera_id]
         v = np.array([i.projection_center() for i in ims]) - centre
@@ -191,16 +192,48 @@ def ensure_masks(d, fresh=False):
     splat.make_masks(rel(d), COMFY)
 
 
+def film_splat(j, d):
+    """Film the guiding splat from the new camera height. A separate process, so that its graphics memory is free again afterwards."""
+    work = PROJECTS / j["project"] / "splats" / j["guide"]
+    if not (work / "splat.ply").exists() or not (work / "sparse/0").exists():
+        raise Failed("The splat that should guide this orbit is gone.")
+    stop_comfy()
+    say("Filming the splat from the new height")
+    r = subprocess.run([sys.executable, ROOT / "render.py", work, j["base"], d, "--elevation", str(j["elevation"]), "--width", str(j["width"]),
+                        "--height", str(j["height"]), "--frames", str(j["length"]), "--keys", str(j["keys"])], capture_output=True, text=True)
+    if r.returncode:
+        print(r.stderr, file=sys.stderr)
+        raise Failed("The splat could not be filmed: " + (r.stderr.strip().splitlines() or ["no explanation"])[-1][:500])
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def guided_orbit(j, d):
+    film = film_splat(j, d)
+    if j["preview"]:
+        return {"zoom": film["zoom"]}
+    refs = guided.references(rel(PROJECTS / j["project"] / "orbits" / j["base"]), j["refs"])
+    if not refs:
+        raise Failed("The frames of the main orbit are gone, and they show the video model what the person looks like.")
+    start_comfy(True)
+    lora = guided.speedup()
+    run_comfy(guided.workflow(SimpleNamespace(name=rel(d), keys=film["keys"], refs=refs, width=j["width"], height=j["height"], length=j["length"],
+                                              steps=j["steps"], seed=j["seed"], lora=lora)), VIDEO_LABELS)
+    stop_comfy()
+    return finish_orbit(d, j["length"]) | {"zoom": film["zoom"], "lora": lora}
+
+
 def extra_orbit(j):
-    """Another camera height, made from a finished main orbit. preview: only the rough geometry, which is quick."""
+    """Another camera height, made from a splat (guide) or straight from the main orbit's video. preview: only the rough geometry, which is quick."""
     base, d = (PROJECTS / j["project"] / "orbits" / j[k] for k in ("base", "orbit"))
     fresh_dir(d)
+    if j.get("guide"):
+        return guided_orbit(j, d)
     start_comfy(True)
     a = SimpleNamespace(run=rel(base), name=rel(d), elevation=j["elevation"], azimuth=0.0, hfov=j["hfov"], width=j["width"], height=j["height"],
-                        steps=j["steps"], seed=j["seed"], warp_only=j["preview"])
+                        steps=j["steps"], seed=j["seed"], length=j.get("length", 124), warp_only=j["preview"])
     run_comfy(crossview.workflow(a), VIDEO_LABELS)
     stop_comfy()
-    return {} if j["preview"] else finish_orbit(d)
+    return {} if j["preview"] else finish_orbit(d, j.get("length", 124))
 
 
 def train_splat(j):
@@ -214,13 +247,13 @@ def train_splat(j):
     stop_comfy()
     say("Preparing the frames")
     skip = {o: set(v) for o, v in j["excluded"].items()}
-    splat.build_images(runs, work, skip)
+    turns = splat.build_images(runs, work, skip)
     if j.get("reuse_cameras"):
         shutil.copytree(p / "splats" / j["reuse_cameras"] / "sparse", work / "sparse")
         rec = pycolmap.Reconstruction(work / "sparse/0")
     else:
         say("Working out the camera positions")
-        rec = splat.solve_cameras(work, splat.THREADS)
+        rec = splat.solve_cameras(work, splat.THREADS, turns, j.get("heights", {}), splat.known_cameras(runs, j["main"]))
     placed = {o: sum(i.name.startswith(o + "/") and i.has_pose for i in rec.images.values()) for o in runs}
     if placed[j["main"]] < 20:
         raise Failed("Too few frames of the main orbit could be positioned to train a splat.")
@@ -230,6 +263,8 @@ def train_splat(j):
     t = time.time()
     info["psnr"] = splat.train(work, j["steps"], j["max_splats"], alpha_weight=j["edge_weight"], sh_degree=j["sh_degree"], progress=lambda x: say("Training the splat", x))
     info["train_seconds"] = round(time.time() - t)
+    if j.get("rounds") and (info["psnr"] or 0) < 15:  # nobody is watching, so don't build hours of work on a splat that fell apart
+        raise Failed("The splat doesn't resemble its own orbits, so the rounds stop here. Check the orbits it was made from.")
     ply = work / "splat.ply"
     if not ply.exists():
         raise Failed("Training ended without writing a splat; see the job log.")

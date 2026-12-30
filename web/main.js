@@ -168,6 +168,8 @@ function renderSide() {
       h("span", { class: "dim small num" }, run ? `${j.phase}${j.step ? ` ${j.step}` : j.progress ? ` ${Math.round(j.progress * 100)}%` : ""} · ${mins(spent)} of about ${mins(j.expected)}` : `Waiting, about ${mins(j.expected)}`)));
   }
   if (live.length > 1) kids.push(h("p", { class: "small num" }, `Everything done in about ${mins(left)}`));
+  const group = live.find((j) => j.spec.rounds)?.spec.rounds;
+  if (group) kids.push(h("button", { class: "plain small", onclick: act(async () => { if (await confirmBox("Stop all rounds?", "The step that is running is lost and the ones after it are cancelled. Finished orbits and splats stay.", "Stop all rounds")) await api("queue", { cancel_rounds: group }); }) }, "Stop all rounds"));
   for (const j of failed) if (!live.length) kids.push(h("p", { class: "small bad" }, `${j.title}: ${j.error}`), h("button", { class: "plain small", onclick: act(() => api("queue", { clear: true })) }, "Dismiss"));
   // rebuilding would steal focus from a button being used, so only do it when something visible changed
   const sig = kids.map((k) => k.outerHTML).join("");
@@ -324,6 +326,8 @@ function seedField() {
   const i = h("input", { type: "number", min: 0, placeholder: "random" });
   return { el: h("label", { class: "field" }, h("span", {}, "Seed"), i, h("span", { class: "dim small" }, "The same seed and settings give the same video. Leave it empty for a new variation.")), value: () => i.value === "" ? undefined : +i.value };
 }
+const splatName = (s) => `Splat ${P.splats.findIndex((x) => x.id === s.id) + 1}`;
+const madeFrom = (o) => { const s = P.splats.find((x) => x.id === o.guide); return o.guide ? `, guided by ${s ? splatName(s) : "a deleted splat"}` : ""; };
 const guess = (key, m) => mins(P.timings[key] ?? m * 60);
 
 function orbitCard(o) {
@@ -348,17 +352,17 @@ function orbitCard(o) {
     media.append(h("p", {}, "Not finished"));
     parts.push(h("p", { class: "small bad" }, o.error), h("div", { class: "row" }, h("button", { onclick: act(() => api(base, { action: "generate" })) }, "Try again"), del));
   } else if (o.state === "preview") {
-    showVideo("warp_00001_.mp4");
-    parts.push(h("p", { class: "small dim" }, "A sketch to judge the angle, not a result. Shaking, rough edges and the magenta background are normal and are gone from the generated orbit. Look for large magenta holes in the body: those parts will be invented."),
+    showVideo(o.guide ? "guide.mp4" : "warp_00001_.mp4");
+    parts.push(h("p", { class: "small dim" }, o.guide ? "The splat as it is now, seen from the new height. Holes and smears are normal: the video model redraws them. Check that the person is whole and inside the picture." : "A sketch to judge the angle, not a result. Shaking, rough edges and the magenta background are normal and are gone from the generated orbit. Look for large magenta holes in the body: those parts will be invented."),
       h("div", { class: "row" }, h("button", { class: "primary", onclick: act(() => api(base, { action: "generate" })) }, "Generate it"), del));
   } else {
     showVideo("orbit_00001_.mp4");
     const verdict = (v, label) => h("button", { class: o.verdict === v ? `on is${v}` : "", "aria-pressed": String(o.verdict === v), onclick: act(() => api(base, { action: "verdict", value: o.verdict === v ? null : v })) }, label);
-    parts.push(h("div", { class: "row" }, verdict("good", "Good"), verdict("bad", "Reject"), o.frames_deleted ? "" : h("button", { onclick: () => inspect(o.id) }, "Inspect frames")));
+    parts.push(h("div", { class: "row" }, verdict("good", "Good"), verdict("bad", "Reject"), o.frames_deleted ? "" : h("button", { onclick: () => inspect(o.id) }, "Inspect frames"), o.guide ? swap(o, media) : ""));
     if (o.frames_deleted) parts.push(h("p", { class: "small dim" }, "Its frames were deleted, so it can't be used in new splats."));
     if (o.excluded?.length) parts.push(h("p", { class: "small" }, `${plural(o.excluded.length, "frame")} left out`));
     if (o.kind === "main") {
-      const c = o.camera, warn = c && (c.placed < 118 || Math.abs(c.sweep) < 340 || Math.abs(c.sweep) > 380);
+      const c = o.camera, warn = c && (c.placed < 0.95 * (o.frames || 124) || Math.abs(c.sweep) < 340 || Math.abs(c.sweep) > 380);
       if (c) parts.push(h("p", { class: `small num ${warn ? "bad" : "dim"}` }, `Camera check: ${c.placed} of ${o.frames || 124} frames placed, ${Math.abs(c.sweep)}° turn.${warn ? " It is not a clean full circle, so the splat may suffer. Consider a new variation." : ""}`));
       else if (!o.frames_deleted) parts.push(h("p", { class: "small bad" }, `The camera could not be measured${o.camera_error ? `: ${o.camera_error}` : ""}. Extra orbits need it.`), h("button", { onclick: act(() => api(base, { action: "measure" })) }, "Measure the camera"));
     }
@@ -366,15 +370,25 @@ function orbitCard(o) {
   }
   const again = P.orbits.filter((x) => x.kind === o.kind && x.elevation === o.elevation).length > 1 && o.kind === "extra" ? `, ${when(o.created)}` : "";
   return h("article", { class: `card ${o.verdict === "bad" ? "rejected" : ""}` }, media, h("div", { class: "body" }, h("div", {}, h("h3", {}, orbitName(o) + again),
-    h("p", { class: "small dim num" }, `${o.width}×${o.height}, ${o.steps} steps, seed ${o.seed}${o.made_in ? `, took ${mins(o.made_in)}` : ""}`)), parts));
+    h("p", { class: "small dim num" }, `${o.width}×${o.height}${o.length ? `, ${o.length} frames` : ""}, ${o.steps} steps${madeFrom(o)}, seed ${o.seed}${o.made_in ? `, took ${mins(o.made_in)}` : ""}`)), parts));
 }
-const orbitSig = (o) => [o, orbitName(o), jobFor(o.id)?.state, P.orbits.filter((x) => x.base === o.id).length, P.orbits.filter((x) => x.elevation === o.elevation).length];
+/** Switch a guided orbit's video between the result and the splat film it was made from. */
+function swap(o, media) {
+  const b = h("button", { "aria-pressed": "false", onclick: () => {
+    const v = media.querySelector("video"), t = v.currentTime, on = b.classList.toggle("on");
+    b.setAttribute("aria-pressed", on);
+    v.src = orbitUrl(o, on ? "guide.mp4" : "orbit_00001_.mp4");
+    v.onloadedmetadata = () => { v.currentTime = t; };
+  } }, "Show its guide");
+  return b;
+}
+const orbitSig = (o) => [o, orbitName(o), madeFrom(o), jobFor(o.id)?.state, P.orbits.filter((x) => x.base === o.id).length, P.orbits.filter((x) => x.elevation === o.elevation).length];
 
 /** Go through an orbit frame by frame and leave out the broken ones. */
 function inspect(oid) {
   const get = () => P.orbits.find((x) => x.id === oid);
   let n = 1, out = new Set(get().excluded || []), from = null, dirty = false;
-  const total = 124, img = h("img", { alt: "" }), shot = h("div", { class: "shot" }, img), label = h("h3", { class: "num" }), range = h("input", { type: "range", min: 1, max: total, "aria-label": "Frame" }), ticks = h("div", { class: "ticks" });
+  const total = get().length || 124, img = h("img", { alt: "" }), shot = h("div", { class: "shot" }, img), label = h("h3", { class: "num" }), range = h("input", { type: "range", min: 1, max: total, "aria-label": "Frame" }), ticks = h("div", { class: "ticks" });
   const toggle = h("button", {}), count = h("p", { class: "small dim" });
   const show = (k) => {
     n = (k - 1 + total) % total + 1;
@@ -411,10 +425,10 @@ function inspect(oid) {
 }
 
 function mainView() {
-  const quality = h("select", {}, h("option", { value: "standard" }), h("option", { value: "draft" })), seed = seedField();
+  const quality = h("select", {}, h("option", { value: "standard" }), h("option", { value: "sharp" }), h("option", { value: "draft" })), seed = seedField();
   const steps = h("input", { type: "number", min: 4, max: 20, value: 8 }), prompt = h("textarea"), time = h("p", { class: "dim small num" });
-  const px = () => { const [w, x] = P.sizes[quality.value]; return w * x; };
-  const paint = () => { time.textContent = `About ${guess(`main-${px()}-${+steps.value}`, 11.3 * (px() / 778240) ** 1.17 * steps.value / 8 + 2.5)}, including the camera check.`; };
+  
+  const paint = () => { const [w, x, f] = P.sizes[quality.value]; time.textContent = `About ${guess(`main-${w * x}-${+steps.value}${f === 124 ? "" : `-${f}`}`, 11.3 * (w * x * f / 124 / 778240) ** 1.17 * steps.value / 8 + 2.5)}, including the camera check.`; };
   quality.onchange = steps.oninput = paint;
   const start = h("button", { class: "primary", onclick: act(() => api(`projects/${P.id}/orbits`, { kind: "main", quality: quality.value, steps: +steps.value, seed: seed.value(), prompt: prompt.value })) }, "Generate main orbit");
   const block = h("p", { class: "note" }, "Approve the photo first. ", h("button", { class: "plain", onclick: () => go(P.id, "photo") }, "Go to the photo")), cards = h("div", { class: "cards" }), next = h("div", { class: "row", hidden: true }, h("button", { class: "primary", onclick: () => go(P.id, "extra") }, "Add extra orbits"), h("button", { onclick: () => go(P.id, "splat") }, "Go straight to the splat"));
@@ -425,7 +439,7 @@ function mainView() {
         h("details", {}, h("summary", {}, "More options"), h("div", { class: "stack" }, seed.el, h("label", { class: "field" }, h("span", {}, "Steps"), steps, h("span", { class: "dim small" }, "8 is what the speed-up model was made for.")),
           h("label", { class: "field" }, h("span", {}, "Instructions for the video model"), prompt))), h("div", { class: "row" }, start, time)), cards, next),
     update() {
-      for (const o of quality.options) o.textContent = `${o.value === "draft" ? "Draft, to check the pose quickly" : "Standard, for the final splat"} (${P.sizes[o.value].join("×")})`;
+      for (const o of quality.options) o.textContent = `${{ draft: "Draft, to check the pose quickly", standard: "Standard, 5 seconds", sharp: "Sharp, 3 seconds: larger but fewer frames" }[o.value]} (${P.sizes[o.value].slice(0, 2).join("×")}, ${P.sizes[o.value][2]} frames)`;
       paint();
       block.hidden = P.photo.approved; start.disabled = !P.photo.approved;
       const list = P.orbits.filter((o) => o.kind === "main");
@@ -439,15 +453,20 @@ function mainView() {
 function angleDial(onpick) {
   const NS = "http://www.w3.org/2000/svg", s = (t, a, ...k) => { const e = document.createElementNS(NS, t); for (const x in a) e.setAttribute(x, a[x]); e.append(...k); return e; };
   const cx = 70, cy = 165, R = 250, pt = (a, r = R) => [cx + r * Math.cos(a * Math.PI / 180), cy - r * Math.sin(a * Math.PI / 180)];
+  let low = -40, high = 55;
   const arc = (a, b, r) => `M${pt(a, r)} A${r} ${r} 0 0 ${b > a ? 0 : 1} ${pt(b, r)}`;
-  const svg = s("svg", { viewBox: "0 -55 400 415", class: "angles", role: "img", "aria-label": "Camera heights around the person" }), marks = s("g", {});
-  svg.append(s("path", { d: arc(-40, 55, R), stroke: "var(--line)", "stroke-width": 3, fill: "none" }), s("path", { d: arc(-20, 30, R), stroke: "var(--dim)", "stroke-width": 7, fill: "none", "stroke-linecap": "round" }),
+  const svg = s("svg", { viewBox: "0 -120 400 570", class: "angles", role: "img", "aria-label": "Camera heights around the person" }), marks = s("g", {});
+  const whole = s("path", { stroke: "var(--line)", "stroke-width": 3, fill: "none" }), safe = s("path", { stroke: "var(--dim)", "stroke-width": 7, fill: "none", "stroke-linecap": "round" });
+  svg.append(whole, safe,
     s("circle", { cx, cy: cy - 62, r: 17, fill: "var(--dim)" }), s("path", { d: `M${cx - 27} ${cy + 80} v-90 q0 -28 27 -28 q27 0 27 28 v90 z`, fill: "var(--dim)" }), marks);
   svg.onclick = (e) => {
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()), a = Math.round(Math.atan2(cy - p.y, p.x - cx) * 180 / Math.PI);
-    if (a >= -40 && a <= 55 && a !== 0) onpick(a);
+    if (a >= low && a <= high && a !== 0) onpick(a);
   };
-  return { el: svg, draw(have, wanted) {
+  return { el: svg, range(lo, hi, good) {
+    low = lo; high = hi;
+    whole.setAttribute("d", arc(lo, hi, R)); safe.setAttribute("d", arc(...good, R));
+  }, draw(have, wanted) {
     marks.replaceChildren(...[[0, "main"], ...have.map((a) => [a, "have"]), ...wanted.map((a) => [a, "want"])].map(([a, k]) => {
       const [x, y] = pt(a), [tx, ty] = pt(a, R + 20);
       return s("g", {}, s("line", { x1: cx + 34, y1: cy, x2: x, y2: y, stroke: k === "want" ? "var(--amber)" : "var(--line)", "stroke-dasharray": k === "want" ? "5 5" : "none" }),
@@ -456,34 +475,112 @@ function angleDial(onpick) {
   } };
 }
 
-function extraView() {
-  let wanted = [], last = "";
-  const base = h("select", {}), quality = h("select", {}, h("option", { value: "standard" }), h("option", { value: "draft" }), h("option", { value: "large" })), seed = seedField();
-  const steps = h("select", {}, h("option", { value: 4 }, "4 steps, faster and usually just as good"), h("option", { value: 8 }, "8 steps, slower")), chips = h("div", { class: "row" }), time = h("p", { class: "dim small num" }), warn = h("p", { class: "note small", hidden: true });
-  const add = (a) => { if (a >= -45 && a <= 60 && a !== 0 && !wanted.includes(a) && wanted.length < 12) wanted.push(a); paint(); };
-  const dial = angleDial(add), typed = h("input", { type: "number", min: -45, max: 60, placeholder: "e.g. 25", "aria-label": "Angle in degrees" });
-  const addTyped = () => { const a = +typed.value; if (typed.value === "" || a < -45 || a > 60 || a === 0) return toast("Give an angle between −45 and 60, other than 0.", true); add(a); typed.value = ""; };
-  typed.onkeydown = (e) => { if (e.key === "Enter") addTyped(); };
-  const start = (preview) => act(async () => { await api(`projects/${P.id}/orbits`, { base: base.value, elevations: wanted, quality: quality.value, steps: +steps.value, seed: seed.value(), preview }); wanted = []; });
-  const go1 = h("button", { class: "primary", onclick: start(false) }), pre = h("button", { onclick: start(true) }, "Preview the angle first");
-  const cards = h("div", { class: "cards" }), block = h("p", { class: "note" }, "You need a finished main orbit with a measured camera first. ", h("button", { class: "plain", onclick: () => go(P.id, "main") }, "Go to the main orbit"));
-  const form = h("div", { class: "panel two" }, h("div", { class: "stack" }, dial.el), h("div", { class: "stack" }, h("div", { class: "field" }, h("span", {}, "Camera heights to add"), h("p", { class: "dim small" }, "Click the arc or type an angle. Plus looks down from above, minus looks up from below. The thick part of the arc is the reliable range."),
-    h("div", { class: "row" }, typed, h("button", { onclick: addTyped }, "Add")), chips), warn, h("label", { class: "field" }, h("span", {}, "Made from"), base), h("label", { class: "field" }, h("span", {}, "Speed"), steps),
-    h("details", {}, h("summary", {}, "More options"), h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "Size"), quality), seed.el)), h("div", { class: "row" }, go1, pre), time));
+/** Queue everything at once: splat, new heights guided by it, a better splat, and so on. */
+function roundsPanel(baseOf) {
+  const SUGGESTED = ["30, -30", "60, -60"], rows = h("div", { class: "stack" }), time = h("p", { class: "dim small num" }), quality = guidedSizes();
+  const train = h("select", {}, h("option", { value: 3000 }, "Quick look, 3,000 steps"), h("option", { value: 12000 }, "Standard, 12,000 steps"), h("option", { value: 30000 }, "Long, 30,000 steps"));
+  train.value = 12000;
+  const read = () => [...rows.querySelectorAll("input")].map((i) => i.value.replaceAll("−", "-").split(/[\s,;]+/).filter(Boolean).map(Number));
+  const number = () => [...rows.children].forEach((e, i) => { e.querySelector("span").textContent = `Round ${i + 1}`; });
+  const add = (v) => {
+    const row = h("label", { class: "field" }, h("span", {}), h("div", { class: "row" }, h("input", { value: v, placeholder: "e.g. 30, -30", oninput: () => paint() }), h("button", { type: "button", class: "plain small", onclick: (e) => { e.preventDefault(); row.remove(); number(); paint(); } }, "Remove")));
+    rows.append(row); number(); paint();
+  };
+  const more = h("button", { class: "plain small", onclick: () => add("") }, "Add a round");
+  const start = h("button", { class: "primary", onclick: act(async () => {
+    const rounds = read();
+    if (rounds.some((x) => !x.length || x.some((a) => !(Math.abs(a) <= 80) || a === 0))) return toast("Give each round one or more angles between −80 and 80, other than 0.", true);
+    await api(`projects/${P.id}/rounds`, { base: baseOf(), rounds, quality: quality.value, train_steps: +train.value });
+    toast("All rounds are in the queue.");
+  }) }, "Run all rounds");
   function paint() {
-    const have = P.orbits.filter((o) => o.kind === "extra" && o.base === base.value && !["failed", "preview"].includes(o.state) && o.verdict !== "bad").map((o) => o.elevation), n = wanted.length;
-    dial.draw(have, wanted);
-    chips.replaceChildren(...wanted.map((a) => h("button", { class: "chip num on", "aria-label": `Remove ${deg(a)}`, onclick: () => { wanted = wanted.filter((x) => x !== a); paint(); } }, `${deg(a)} ×`)));
-    go1.textContent = n > 1 ? `Generate ${n} orbits` : "Generate orbit"; pre.textContent = n > 1 ? "Preview the angles first" : "Preview the angle first";
-    go1.disabled = pre.disabled = !n || !base.value;
-    warn.hidden = !wanted.some((a) => a > 30 || a < -20) && quality.value !== "large";
-    warn.textContent = quality.value === "large" ? "This size is untested on 8 GB graphics cards and may run out of memory." : "Outside −20° to +30° much more has to be invented. Preview the angle first.";
-    const [w, x] = P.extra_sizes[quality.value], each = P.timings[`extra-${w * x}-${steps.value}`] ?? (7.5 + 2.98 * steps.value) * (w * x / 491520) ** 1.17 * 60;
-    time.textContent = n ? `About ${mins(each * n)}${n > 1 ? ` in total, ${mins(each)} each` : ""}. A preview takes about ${guess("preview", 1.5)}${n > 1 ? " each" : ""}.` : "";
+    const rounds = read(), [w, x, f] = P.guided_sizes[quality.value], one = P.timings[`guided-${w * x}-${f}-3`] ?? guidedGuess(w * x, f, 3) * 60;
+    let n = 1, sum = 0;
+    const splat = () => { sum += P.timings[`splat-${n}-${train.value}-false`] ?? splatGuess(n, train.value) * 60; };
+    splat();
+    for (const a of rounds) { sum += a.length * one; n += a.length; splat(); }
+    more.disabled = rounds.length >= 4; start.disabled = !rounds.length || !baseOf();
+    time.textContent = rounds.length ? `${plural(n - 1, "orbit")} and ${plural(rounds.length + 1, "splat")}, about ${mins(sum)}.` : "";
   }
-  base.onchange = quality.onchange = steps.onchange = paint;
+  quality.onchange = train.onchange = () => paint();
+  const el = h("details", { class: "panel" }, h("summary", {}, "Or run everything automatically"), h("div", { class: "stack", style: "max-width:720px" },
+    h("p", { class: "dim small" }, "Trains a splat from the main orbit, films it from new heights to guide new orbits, trains a better splat with those, and repeats. Small climbs first and steep ones later work best, because each round can only build on what the last splat has seen. ±30°, then ±60° is a good start; the angles are yours to change."),
+    rows, h("div", { class: "row" }, more), h("details", {}, h("summary", {}, "More options"), h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "Size of the orbits"), quality), h("label", { class: "field" }, h("span", {}, "Training length of each splat"), train))),
+    h("p", { class: "dim small" }, "Nobody checks the orbits in between, so a bad one also harms the rounds after it. Look at the main orbit closely first. Every orbit and splat is kept, so you can reject one afterwards and train again."),
+    h("div", { class: "row" }, start), time));
+  SUGGESTED.forEach(add);
+  return { el, paint() { labelGuided(quality); paint(); } };
+}
+const guidedGuess = (px, f, steps) => 4 + 1.6 * steps * px * f / (1032192 * 73);
+const splatGuess = (n, steps) => 1.9 * n ** 1.5 + 0.5 * n + 2.8 * steps / 12000;
+const guidedSizes = () => h("select", {}, h("option", { value: "sharp" }), h("option", { value: "long" }), h("option", { value: "draft" }));
+function labelGuided(select) {
+  for (const o of select.options) { const [w, x, f] = P.guided_sizes[o.value]; o.textContent = `${{ sharp: "Sharp, 3 seconds", long: "More views, 5 seconds", draft: "Draft, 3 seconds" }[o.value]} (${w}×${x}, ${f} frames)`; }
+}
+
+function extraView() {
+  let wanted = [], last = "", lastGuides = "";
+  const VIDEO = "video", base = h("select", {}), guide = h("select", {}), quality = h("select", {}, h("option", { value: "standard" }), h("option", { value: "draft" }), h("option", { value: "large" })), gquality = guidedSizes(), seed = seedField();
+  const steps = h("select", {}, h("option", { value: 4 }, "4 steps, faster and usually just as good"), h("option", { value: 8 }, "8 steps, slower")), chips = h("div", { class: "row" }), time = h("p", { class: "dim small num" }), warn = h("p", { class: "note small", hidden: true });
+  const free = h("select", {}, h("option", { value: 2 }, "Stay close to the splat"), h("option", { value: 3 }, "Balanced"), h("option", { value: 4 }, "Free, the splat only sets the camera"));
+  free.value = 3;
+  const guided = () => guide.value !== VIDEO, limits = () => guided() ? [-80, 80] : [-45, 60], ok = (a) => a >= limits()[0] && a <= limits()[1] && a !== 0;
+  const add = (a) => { if (ok(a) && !wanted.includes(a) && wanted.length < 12) wanted.push(a); paint(); };
+  const dial = angleDial(add), typed = h("input", { type: "number", min: -80, max: 80, placeholder: "e.g. 30", "aria-label": "Angle in degrees" });
+  const addTyped = () => { const a = +typed.value; if (typed.value === "" || !ok(a)) return toast(`Give an angle between ${deg(limits()[0])} and ${deg(limits()[1])}, other than 0.`, true); add(a); typed.value = ""; };
+  typed.onkeydown = (e) => { if (e.key === "Enter") addTyped(); };
+  const start = (preview) => act(async () => {
+    const how = guided() ? { guide: guide.value, quality: gquality.value, steps: +free.value } : { quality: quality.value, steps: +steps.value };
+    await api(`projects/${P.id}/orbits`, { base: base.value, elevations: wanted, seed: seed.value(), preview, ...how }); wanted = [];
+  });
+  const go1 = h("button", { class: "primary", onclick: start(false) }), pre = h("button", { onclick: start(true) }), rounds = roundsPanel(() => base.value);
+  const cards = h("div", { class: "cards" }), block = h("p", { class: "note" }, "You need a finished main orbit with a measured camera first. ", h("button", { class: "plain", onclick: () => go(P.id, "main") }, "Go to the main orbit"));
+  const field = (label, input, note) => h("label", { class: "field" }, h("span", {}, label), input, note ? h("span", { class: "dim small" }, note) : "");
+  const hint = h("div", { class: "row small" }), noSplat = h("p", { class: "note small" }, "Train a quick splat from the main orbit first and it can guide new orbits. They come out sharper and allow steeper angles. ", h("button", { class: "plain", onclick: () => go(P.id, "splat") }, "Go to the splat"));
+  const stepsField = field("Speed", steps), freeField = field("How freely it redraws", free, "Balanced repairs the splat's holes and smears but keeps the person's shape."), sizeField = field("Size", quality), gsizeField = field("Size", gquality);
+  const form = h("div", { class: "panel two" }, h("div", { class: "stack" }, dial.el), h("div", { class: "stack" }, field("Main orbit", base), field("Guided by", guide), noSplat,
+    h("div", { class: "field" }, h("span", {}, "Camera heights to add"), h("p", { class: "dim small" }, "Click the arc or type an angle. Plus looks down from above, minus looks up from below. The thick part of the arc is the reliable range."),
+      h("div", { class: "row" }, typed, h("button", { onclick: addTyped }, "Add")), hint, chips), warn, stepsField, gsizeField,
+    h("details", {}, h("summary", {}, "More options"), h("div", { class: "stack" }, freeField, sizeField, seed.el)), h("div", { class: "row" }, go1, pre), time));
+  /** The heights the guiding splat was trained on. */
+  const seen = () => { const s = P.splats.find((x) => x.id === guide.value); return s ? s.orbits.map((id, i) => s.labels[i] === "main" ? 0 : parseFloat(s.labels[i].replace("−", "-"))) : [0]; };
+  const reliable = () => { if (!guided()) return [-20, 30]; const a = seen(); return [Math.max(-75, Math.min(...a) - 35), Math.min(75, Math.max(...a) + 35)]; };
+  /** A sensible next step up and down: 30 degrees beyond what the splat knows, as long as that is not overhead. */
+  const suggestions = () => { if (!guided()) return [25, -15]; const a = seen(); return [Math.max(...a) + 30, Math.min(...a) - 30].map(Math.round).filter((x) => Math.abs(x) <= 65); };
+  function paint() {
+    const g = guided(), [lo, hi] = reliable();
+    wanted = wanted.filter(ok);
+    const have = P.orbits.filter((o) => o.kind === "extra" && o.base === base.value && !["failed", "preview"].includes(o.state) && o.verdict !== "bad").map((o) => o.elevation), n = wanted.length;
+    dial.range(...limits(), [lo, hi]);
+    dial.draw(have, wanted);
+    stepsField.hidden = sizeField.hidden = g; freeField.hidden = gsizeField.hidden = !g;
+    noSplat.hidden = guide.options.length > 1;
+    const ideas = suggestions().filter((a) => !have.includes(a) && !wanted.includes(a));
+    hint.replaceChildren(...ideas.length ? [h("span", { class: "dim" }, "Suggested next:"), ...ideas.map((a) => h("button", { class: "chip num", onclick: () => add(a) }, deg(a)))] : []);
+    chips.replaceChildren(...wanted.map((a) => h("button", { class: "chip num on", "aria-label": `Remove ${deg(a)}`, onclick: () => { wanted = wanted.filter((x) => x !== a); paint(); } }, `${deg(a)} ×`)));
+    go1.textContent = n > 1 ? `Generate ${n} orbits` : "Generate orbit"; pre.textContent = g ? "Preview the guide first" : n > 1 ? "Preview the angles first" : "Preview the angle first";
+    go1.disabled = pre.disabled = !n || !base.value;
+    const far = wanted.some((a) => a > hi || a < lo), large = !g && quality.value === "large";
+    warn.hidden = !far && !large;
+    warn.textContent = large ? "This size is untested on 8 GB graphics cards and may run out of memory." : g ? `This splat has only seen the person from ${seen().map(deg).join(", ")}. For steeper angles, add closer ones first and train a new splat with them.` : "Outside −20° to +30° much more has to be invented. Preview the angle first.";
+    let each;
+    if (g) { const [w, x, f] = P.guided_sizes[gquality.value]; each = P.timings[`guided-${w * x}-${f}-${free.value}`] ?? guidedGuess(w * x, f, free.value) * 60; }
+    else { const [w, x] = P.extra_sizes[quality.value]; each = P.timings[`extra-${w * x}-${steps.value}`] ?? (7.5 + 2.98 * steps.value) * (w * x / 491520) ** 1.17 * 60; }
+    time.textContent = n ? `About ${mins(each * n)}${n > 1 ? ` in total, ${mins(each)} each` : ""}. A preview takes about ${g ? guess("guided-preview", 0.6) : guess("preview", 1.5)}${n > 1 ? " each" : ""}.` : "";
+    rounds.paint();
+  }
+  const fillGuides = () => {
+    const ready = P.splats.filter((s) => s.state === "ready" && s.orbits.includes(base.value)), sig = JSON.stringify([base.value, ready.map((s) => [s.id, splatName(s)])]);
+    if (sig === lastGuides) return;
+    lastGuides = sig;
+    const old = guide.value;
+    guide.replaceChildren(...[...ready].reverse().map((s) => h("option", { value: s.id }, `${splatName(s)} (${s.labels.join(", ")})`)), h("option", { value: VIDEO }, "The main orbit's video"));
+    guide.value = ready.some((s) => s.id === old) ? old : ready.at(-1)?.id ?? VIDEO;
+  };
+  base.onchange = () => { fillGuides(); paint(); };
+  guide.onchange = quality.onchange = gquality.onchange = free.onchange = steps.onchange = paint;
   return {
-    el: h("div", { class: "stack" }, h("p", { class: "dim" }, "More camera heights let you look at the person from above and below. Generate them, watch them, and mark the good ones; only those are suggested for the splat."), block, form, cards),
+    el: h("div", { class: "stack" }, h("p", { class: "dim" }, "More camera heights let you look at the person from above and below. Generate them, watch them, and mark the good ones; only those are suggested for the splat."), block, form, rounds.el, cards),
     update() {
       const mains = P.orbits.filter((o) => o.kind === "main" && o.state === "ready" && o.camera && o.verdict !== "bad"), sig = JSON.stringify(mains.map((o) => [o.id, orbitName(o), o.verdict]));
       if (sig !== last) {
@@ -493,8 +590,9 @@ function extraView() {
         base.value = mains.some((o) => o.id === old) ? old : (mains.find((o) => o.verdict === "good") || mains.at(-1))?.id ?? "";
       }
       for (const o of quality.options) o.textContent = `${{ draft: "Draft", standard: "Standard", large: "Large, experimental" }[o.value]} (${P.extra_sizes[o.value].join("×")})`;
-      block.hidden = !!mains.length; form.hidden = !mains.length;
-      paint();
+      labelGuided(gquality);
+      block.hidden = !!mains.length; form.hidden = rounds.el.hidden = !mains.length;
+      if (mains.length) { fillGuides(); paint(); }
       keyed(cards, P.orbits.filter((o) => o.kind === "extra"), orbitSig, orbitCard);
     },
   };
@@ -535,7 +633,6 @@ function splatView() {
     } catch (e) { msg.textContent = `The splat could not be shown: ${e.message}`; }
     busyOpening = false;
   };
-  const splatName = (s) => `Splat ${P.splats.findIndex((x) => x.id === s.id) + 1}`;
   const card = (s) => {
     const parts = [], unplaced = s.placed ? s.orbits.filter((o) => s.placed[o] < s.used[o] * 0.95) : [];
     const del = h("button", { class: "plain", onclick: act(async () => { if (await confirmBox(`Delete ${splatName(s)}?`, "The splat file is removed from disk. The orbits stay, so you can train it again.", "Delete")) { if (openId === s.id) shut(); await api(`projects/${P.id}/splats/${s.id}`, undefined, "DELETE"); } }) }, "Delete");

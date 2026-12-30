@@ -16,8 +16,11 @@ PORT = int(os.environ.get("SF3DGS_PORT", 8200))
 GREY = 128
 PROMPTS = {True: (ROOT / "prompts/orbit_grey_person.txt").read_text(), False: (ROOT / "prompts/orbit_realscene_caption.txt").read_text()}
 # pixel budgets of one frame; the sizes that were tried on an 8 GB card
-MAIN_SIZES = {"draft": 416 * 800, "standard": 640 * 1216}
+MAIN_SIZES = {"draft": (416 * 800, 124), "standard": (640 * 1216, 124), "sharp": (768 * 1344, 73)}  # and frames per turn
 EXTRA_SIZES = {"draft": 416 * 800, "standard": 512 * 960, "large": 640 * 1216}
+# orbits guided by a splat: pixel budget and frames per turn. Fewer frames leave memory for larger ones, and a splat needs sharp pictures more than many
+GUIDED_SIZES = {"draft": (416 * 800, 73), "long": (512 * 800, 124), "sharp": (768 * 1344, 73)}
+GUIDED_KEYS, GUIDED_REFS = 9, 6
 
 
 class Bad(Exception):
@@ -102,10 +105,10 @@ def canvas_box(p):
     return w, h, round(w * p.data["photo"]["side_space"] / 100), round(h * p.data["photo"]["top_space"] / 100)
 
 
-def frame_size(p, budget):
-    """Width and height, multiples of 32 within the pixel budget, closest to the prepared photo's shape."""
+def frame_size(p, budget, aspect=None):
+    """Width and height, multiples of 32 within the pixel budget, closest to the given shape or else the prepared photo's."""
     w, h, side, top = canvas_box(p)
-    aspect = (w + 2 * side) / (h + top)
+    aspect = aspect or (w + 2 * side) / (h + top)
     best = None
     for cw in range(256, 1409, 32):
         for ch in range(256, 1409, 32):
@@ -202,7 +205,24 @@ class Queue:
                 p.data["photo"]["cutout_error"] = error
             p.save()
         except Bad:
-            pass
+            return
+        self.drop_dependents(s)
+
+    def drop_dependents(self, s):
+        """Work queued behind something that failed: splats go on without a missing orbit, but orbits can't do without the splat that guides them."""
+        for j in [j for j in self.jobs if j["state"] == "waiting" and j["spec"]["project"] == s["project"]]:
+            w = j["spec"]
+            if s["kind"] in ("main", "extra") and s["orbit"] in w.get("orbits", []) and s["orbit"] != w["main"]:
+                p = Project(w["project"])
+                splat = p.find("splats", w["splat"])
+                i = w["orbits"].index(s["orbit"])
+                splat["labels"].pop(i)
+                w["orbits"].pop(i)
+                splat["orbits"] = list(w["orbits"])
+                p.save()
+            elif s["kind"] == "splat" and w.get("guide") == s["splat"]:
+                j |= {"state": "failed", "error": "Skipped, because the splat that should guide it was not made.", "ended": time.time()}
+                self.apply_failure(j)
 
     def apply_result(self, j, result):
         s = j["spec"]
@@ -290,6 +310,10 @@ routes = web.RouteTableDef()
 Q: Queue = None
 
 
+def signed(angle):
+    return f"{angle:+g}°".replace("-", "−")
+
+
 def number(body, key, default, lo, hi, kind=int):
     try:
         v = kind(body.get(key, default))
@@ -318,8 +342,8 @@ async def state(req):
 async def project(req):
     p = Project(req.match_info["pid"])
     d = dict(p.data, id=p.id, prompts={"grey": PROMPTS[True], "scene": PROMPTS[False]}, has_mask=(p.dir / "auto_mask.png").exists() or (p.dir / "edited_mask.png").exists(),
-             edited_mask=(p.dir / "edited_mask.png").exists(), sizes={k: frame_size(p, v) for k, v in MAIN_SIZES.items()},
-             extra_sizes={k: frame_size(p, v) for k, v in EXTRA_SIZES.items()}, timings=Q.timings)
+             edited_mask=(p.dir / "edited_mask.png").exists(), sizes={k: [*frame_size(p, v), n] for k, (v, n) in MAIN_SIZES.items()},
+             extra_sizes={k: frame_size(p, v) for k, v in EXTRA_SIZES.items()}, guided_sizes={k: [*frame_size(p, v), n] for k, (v, n) in GUIDED_SIZES.items()}, timings=Q.timings)
     return web.json_response(d)
 
 
@@ -416,7 +440,7 @@ async def recut(req):
 async def prepared(req):
     p = Project(req.match_info["pid"])
     out = io.BytesIO()
-    (await asyncio.to_thread(compose, p, *frame_size(p, MAIN_SIZES["standard"]))).save(out, "PNG", compress_level=1)
+    (await asyncio.to_thread(compose, p, *frame_size(p, MAIN_SIZES["standard"][0]))).save(out, "PNG", compress_level=1)
     return web.Response(body=out.getvalue(), content_type="image/png", headers={"Cache-Control": "no-store"})
 
 
@@ -435,29 +459,104 @@ async def save_mask(req):
     return web.json_response({})
 
 
+def retime(prompt, length):
+    """The instructions name moments of a 124-frame video; move them to the same angles of a shorter one."""
+    def moment(m):
+        frame = round(int(m[1]) * (length - 1) / 123)
+        return f"At {frame / 24:.6f} seconds (zero-based frame {frame})"
+    return re.sub(r"At [\d.]+ seconds \(zero-based frame (\d+)\)", moment, prompt)
+
+
 def queue_orbit(p, o, preview=False):
     """(Re)generate an orbit from its stored settings."""
     d = p.dir / "orbits" / o["id"]
     o.update(state="waiting", error=None, verdict=None, excluded=[], camera_error=None)
     spec = {"project": p.id, "orbit": o["id"], "seed": o["seed"], "steps": o["steps"], "width": o["width"], "height": o["height"]}
-    px = o["width"] * o["height"]
+    px, length = o["width"] * o["height"], o.get("length", 124)
     if o["kind"] == "main":
         o["camera"] = None
         if not (d / "input.png").exists():
             d.mkdir(parents=True, exist_ok=True)
             compose(p, o["width"], o["height"]).save(d / "input.png")
         p.save()
-        Q.add(f"Main orbit · {p.data['name']}", f"main-{px}-{o['steps']}", 11.3 * (px / 778240) ** 1.17 * o["steps"] / 8 + 2.5, spec | {"kind": "main", "prompt": o["prompt"]})
+        Q.add(f"Main orbit · {p.data['name']}", f"main-{px}-{o['steps']}" + (f"-{length}" if length != 124 else ""), 11.3 * (px * length / 124 / 778240) ** 1.17 * o["steps"] / 8 + 2.5,
+              spec | {"kind": "main", "length": length, "prompt": retime(o["prompt"], length)})
     else:
         base = p.find("orbits", o["base"])
+        if o.get("guide"):
+            return queue_guided(p, o, preview)
         if not base.get("camera"):
             raise Bad("The main orbit's camera has not been measured yet. Use “Measure the camera” on it first.")
         if not (p.dir / "orbits" / base["id"] / "orbit_00001_.mp4").exists():
             raise Bad("The main orbit's video has been deleted, and extra orbits are made from it.")
         p.save()
         minutes = 1.5 if preview else (7.5 + 2.98 * o["steps"]) * (px / 491520) ** 1.17
-        Q.add(f"{'Preview' if preview else 'Orbit'} {o['elevation']:+g}°".replace("-", "−") + f" · {p.data['name']}", "preview" if preview else f"extra-{px}-{o['steps']}", minutes,
-              spec | {"kind": "extra", "base": base["id"], "elevation": o["elevation"], "hfov": base["camera"]["hfov"], "preview": preview})
+        Q.add(f"{'Preview' if preview else 'Orbit'} {signed(o['elevation'])} · {p.data['name']}", "preview" if preview else f"extra-{px}-{o['steps']}", minutes,
+              spec | {"kind": "extra", "base": base["id"], "elevation": o["elevation"], "hfov": base["camera"]["hfov"], "length": base.get("length", 124), "preview": preview})
+
+
+def guided_minutes(px, length, steps):
+    return 4 + 1.6 * steps * px * length / (1032192 * 73)
+
+
+def queue_guided(p, o, preview=False, rounds=None):
+    guide = p.find("splats", o["guide"])
+    if not rounds and guide["state"] != "ready":
+        raise Bad("The splat that should guide this orbit isn't finished.")
+    if not preview and not (p.dir / "orbits" / o["base"] / "frame_00001_.png").exists():
+        raise Bad("The main orbit's frames have been deleted. They show the video model what the person looks like.")
+    p.save()
+    px = o["width"] * o["height"]
+    spec = {k: o[k] for k in ("seed", "steps", "width", "height", "length", "elevation", "base", "guide")}
+    Q.add(f"{'Preview' if preview else 'Orbit'} {signed(o['elevation'])} · {p.data['name']}", "guided-preview" if preview else f"guided-{px}-{o['length']}-{o['steps']}",
+          0.6 if preview else guided_minutes(px, o["length"], o["steps"]),
+          spec | {"kind": "extra", "project": p.id, "orbit": o["id"], "keys": GUIDED_KEYS, "refs": GUIDED_REFS, "preview": preview, "rounds": rounds})
+
+
+def new_guided(p, base, guide_id, angle, quality, steps, seed):
+    budget, length = GUIDED_SIZES[quality]
+    w, h = frame_size(p, budget, base["width"] / base["height"])
+    return {"id": new_id("extra"), "kind": "extra", "base": base["id"], "guide": guide_id, "elevation": angle, "width": w, "height": h, "length": length, "steps": steps,
+            "seed": seed, "created": time.time()}
+
+
+def angle_list(values, limit_low, limit_high):
+    if not isinstance(values, list) or not 1 <= len(values) <= 12:
+        raise Bad("Choose between 1 and 12 angles.")
+    angles = [number({"angle": a}, "angle", 0, limit_low, limit_high, float) for a in values]
+    if 0 in angles:
+        raise Bad("0° is the main orbit itself; choose another angle.")
+    return list(dict.fromkeys(angles))
+
+
+@routes.post("/api/projects/{pid}/rounds")
+async def add_rounds(req):
+    """Queue everything from a main orbit to the final splat: train, film new heights guided by that splat, train again with them, and so on."""
+    body = await req.json()
+    p = Project(req.match_info["pid"])
+    base = p.find("orbits", body.get("base"))
+    if base["kind"] != "main" or base["state"] != "ready" or not (p.dir / "orbits" / base["id"] / "frame_00001_.png").exists():
+        raise Bad("The rounds need a finished main orbit whose frames are still on disk.")
+    rounds = body.get("rounds")
+    if not isinstance(rounds, list) or not 1 <= len(rounds) <= 4:
+        raise Bad("Choose between 1 and 4 rounds.")
+    rounds = [angle_list(r, -80, 80) for r in rounds]
+    if len({a for r in rounds for a in r}) != sum(map(len, rounds)):
+        raise Bad("The same angle appears in two rounds.")
+    quality = body.get("quality") if body.get("quality") in GUIDED_SIZES else "sharp"
+    steps, train = number(body, "steps", 3, 2, 4), number(body, "train_steps", 12000, 1000, 60000)
+    seed = number(body, "seed", random.randrange(2 ** 31), 0, 2 ** 53)
+    group, used = new_id("rounds"), [base]
+    guide = queue_splat(p, used, {"steps": train}, group)
+    for angles in rounds:
+        new = [new_guided(p, base, guide["id"], a, quality, steps, seed) for a in angles]
+        for o in new:
+            o["state"] = "waiting"
+            p.data["orbits"].append(o)
+            queue_guided(p, o, rounds=group)
+        used = used + new
+        guide = queue_splat(p, used, {"steps": train}, group)
+    return web.json_response({"id": group})
 
 
 @routes.post("/api/projects/{pid}/orbits")
@@ -468,8 +567,9 @@ async def add_orbit(req):
     if body.get("kind") == "main":
         if not p.data["photo"]["approved"]:
             raise Bad("Check and approve the photo first.")
-        size = frame_size(p, MAIN_SIZES[body.get("quality") if body.get("quality") in MAIN_SIZES else "standard"])
-        o = {"id": new_id("main"), "kind": "main", "width": size[0], "height": size[1], "steps": number(body, "steps", 8, 4, 20), "seed": seed, "created": time.time(),
+        budget, length = MAIN_SIZES[body.get("quality") if body.get("quality") in MAIN_SIZES else "standard"]
+        size = frame_size(p, budget)
+        o = {"id": new_id("main"), "kind": "main", "width": size[0], "height": size[1], "length": length, "steps": number(body, "steps", 8, 4, 20), "seed": seed, "created": time.time(),
              "prompt": str(body.get("prompt") or "").strip() or PROMPTS[p.data["photo"]["remove_bg"]]}
         p.data["orbits"].append(o)
         queue_orbit(p, o)
@@ -477,6 +577,23 @@ async def add_orbit(req):
     base = p.find("orbits", body.get("base"))
     if base["kind"] != "main" or base["state"] != "ready":
         raise Bad("Extra orbits need a finished main orbit.")
+    if body.get("guide"):
+        guide = p.find("splats", body["guide"])
+        if guide["state"] != "ready" or base["id"] not in guide["orbits"]:
+            raise Bad("The guiding splat must be finished and made from the chosen main orbit.")
+        quality, ids = body.get("quality") if body.get("quality") in GUIDED_SIZES else "sharp", []
+        steps = number(body, "steps", 3, 2, 4)
+        for angle in angle_list(body.get("elevations"), -80, 80):
+            o = new_guided(p, base, guide["id"], angle, quality, steps, seed)
+            p.data["orbits"].append(o)
+            try:
+                queue_orbit(p, o, bool(body.get("preview")))
+            except Bad:
+                p.data["orbits"].remove(o)
+                p.save()
+                raise
+            ids.append(o["id"])
+        return web.json_response({"ids": ids})
     quality = body.get("quality") if body.get("quality") in EXTRA_SIZES else "standard"
     budget, aspect = EXTRA_SIZES[quality], base["width"] / base["height"]
     size = min(((w, h) for w in range(256, 1409, 32) for h in range(256, 1409, 32) if budget * 0.85 <= w * h <= budget),
@@ -484,13 +601,8 @@ async def add_orbit(req):
     steps = number(body, "steps", 4, 4, 8)
     if steps not in (4, 8):
         raise Bad("Extra orbits use 4 or 8 steps.")
-    angles = body.get("elevations")
-    if not isinstance(angles, list) or not 1 <= len(angles) <= 12:
-        raise Bad("Choose between 1 and 12 angles.")
     ids = []
-    for angle in [number({"angle": a}, "angle", 0, -45, 60, float) for a in angles]:
-        if angle == 0:
-            raise Bad("0° is the main orbit itself; choose another angle.")
+    for angle in angle_list(body.get("elevations"), -45, 60):
         o = {"id": new_id("extra"), "kind": "extra", "base": base["id"], "elevation": angle, "width": size[0], "height": size[1], "steps": steps, "seed": seed, "created": time.time()}
         p.data["orbits"].append(o)
         try:
@@ -513,8 +625,8 @@ async def change_orbit(req):
         o["verdict"] = body["value"] if body.get("value") in ("good", "bad") else None
     elif action == "exclude":
         frames = {int(x) for x in body.get("frames", [])}
-        if not all(1 <= f <= 124 for f in frames):
-            raise Bad("Frame numbers run from 1 to 124.")
+        if not all(1 <= f <= o.get("length", 124) for f in frames):
+            raise Bad(f"Frame numbers run from 1 to {o.get('length', 124)}.")
         o["excluded"] = sorted(frames)
     elif action in ("retry", "generate", "measure"):
         idle_check(p, "This orbit is already in the queue.", orbit=o["id"])
@@ -563,30 +675,36 @@ async def add_splat(req):
             raise Bad("One of the chosen orbits isn't finished, or its frames have been deleted.")
         if o["kind"] == "extra" and o["base"] != mains[0]["id"]:
             raise Bad("All extra orbits must come from the chosen main orbit; two different main orbits never match exactly.")
-        if len(o.get("excluded", [])) > 100:
+        if len(o.get("excluded", [])) > 0.8 * o.get("length", 124):
             raise Bad("An orbit has almost all of its frames left out. Untick it or bring some frames back.")
+    return web.json_response({"id": queue_splat(p, orbits, body)["id"]})
+
+
+def queue_splat(p, orbits, body, rounds=None):
+    main = next(o for o in orbits if o["kind"] == "main")
     s = {"id": new_id("splat"), "created": time.time(), "state": "waiting", "orbits": [o["id"] for o in orbits],
-         "labels": ["main" if o["kind"] == "main" else f"{o['elevation']:+g}°".replace("-", "−") for o in orbits], "steps": number(body, "steps", 12000, 1000, 60000),
+         "labels": ["main" if o["kind"] == "main" else signed(o["elevation"]) for o in orbits], "steps": number(body, "steps", 12000, 1000, 60000),
          "max_splats": number(body, "max_splats", 500000, 10000, 3000000), "sh_degree": number(body, "sh_degree", 3, 0, 3),
          "edge_weight": number(body, "edge_weight", 1.0, 0, 20, float), "tidy": bool(body.get("tidy", True)),
          "excluded": {o["id"]: o.get("excluded", []) for o in orbits}}
     # the slow camera step depends only on the frames, so an earlier splat of the same frames can lend its cameras
     same = [x for x in p.data["splats"] if x["state"] == "ready" and sorted(x["orbits"]) == sorted(s["orbits"]) and x.get("excluded") == s["excluded"]
-            and (p.dir / "splats" / x["id"] / "sparse/0").exists() and all(o["created"] < x["created"] and o.get("made", 0) < x["created"] for o in orbits)]
+            and (p.dir / "splats" / x["id"] / "sparse/0").exists() and all(o["state"] == "ready" and o["created"] < x["created"] and o.get("made", 0) < x["created"] for o in orbits)]
     p.data["splats"].append(s)
     p.save()
     n = len(orbits)
     Q.add(f"Splat from {n} orbit{'s' * (n > 1)} · {p.data['name']}", f"splat-{n}-{s['steps']}-{bool(same)}", (0 if same else 1.9 * n ** 1.5) + 0.5 * n + 2.8 * s["steps"] / 12000,
           {k: s[k] for k in ("orbits", "excluded", "steps", "max_splats", "sh_degree", "edge_weight", "tidy")}
-          | {"kind": "splat", "project": p.id, "splat": s["id"], "main": mains[0]["id"], "reuse_cameras": same[-1]["id"] if same else None})
-    return web.json_response({"id": s["id"]})
+          | {"kind": "splat", "project": p.id, "splat": s["id"], "main": main["id"], "reuse_cameras": same[-1]["id"] if same else None, "rounds": rounds,
+             "heights": {o["id"]: o.get("elevation", 0) for o in orbits}})
+    return s
 
 
 @routes.delete("/api/projects/{pid}/splats/{sid}")
 async def delete_splat(req):
     p = Project(req.match_info["pid"])
     s = p.find("splats", req.match_info["sid"])
-    if [j for j in Q.active(project=p.id) if s["id"] in (j["spec"].get("splat"), j["spec"].get("reuse_cameras"))]:
+    if [j for j in Q.active(project=p.id) if s["id"] in (j["spec"].get("splat"), j["spec"].get("reuse_cameras"), j["spec"].get("guide"))]:
         raise Bad("A job in the queue still needs this splat. Cancel it first.")
     p.data["splats"].remove(s)
     p.save()
@@ -685,6 +803,11 @@ async def queue_control(req):
     if "paused" in body:
         Q.paused = bool(body["paused"])
         Q.wake.set()
+    if "cancel_rounds" in body:
+        # the running one last, so that nothing else of the group starts in between
+        for j in sorted(Q.active(rounds=str(body["cancel_rounds"])), key=lambda j: j["state"] == "running"):
+            if j["state"] in ("waiting", "running"):
+                await Q.cancel(j["id"])
     if "cancel" in body:
         await Q.cancel(body["cancel"])
     if body.get("clear"):

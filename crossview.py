@@ -22,7 +22,7 @@ def workflow(a):
                  batch_size=2, force_projection=True, apply_mask=True, refine_steps=3),
         "warp": n("CrossViewWarp", frames=["src", 0], moge_geometry=["geo", 0], pivot_mask=["mask", 0], azimuth=a.azimuth,
                   elevation=a.elevation, distance=1.0, hfov=0.0, vertical_shift=0.0, depth_ratio=6.0, smooth_depth=False,
-                  invert_depth=False, keep_source_aim=True, scale_smooth=124),
+                  invert_depth=False, keep_source_aim=True, scale_smooth=a.length),
         "warpvid": n("CreateVideo", images=["warp", 0], fps=24.0),
         "warpsave": n("SaveVideo", video=["warpvid", 0], filename_prefix=f"{a.name}/warp", format="auto", codec="auto"),
     } | ({} if a.warp_only else {
@@ -33,7 +33,7 @@ def workflow(a):
         "turbo": n("LoraLoaderModelOnly", model=["cross", 0], lora_name=TURBO[a.steps], strength_model=1.0),
         "shift": n("MiniMaxH3SigmaShift", model=["turbo", 0], shift_video=12.0, shift_audio=3.0),
         "cond": n("MiniMaxH3ReferenceToVideo", clip=["clip", 0], vae=["vae", 0], prompt="crossview", width=a.width, height=a.height,
-                  length=124, ref_image_size="match", **{"ref_videos.ref_video_0": ["src_s", 0]}),
+                  length=a.length, ref_image_size="match", **{"ref_videos.ref_video_0": ["src_s", 0]}),
         "src_s": n("ImageScale", image=["src", 0], upscale_method="lanczos", width=a.width, height=a.height, crop="center"),
         "warp_s": n("ImageScale", image=["warp", 0], upscale_method="lanczos", width=a.width, height=a.height, crop="center"),
         "guide": n("MiniMaxH3AddGuide", positive=["cond", 0], latent=["cond", 1], vae=["vae", 0], image=["warp_s", 0], frame_idx=0),
@@ -59,6 +59,7 @@ if __name__ == "__main__":
     p.add_argument("--hfov", type=float, required=True)
     p.add_argument("--width", type=int, default=512)
     p.add_argument("--height", type=int, default=960)
+    p.add_argument("--length", type=int, default=124, help="frames of the source orbit")
     p.add_argument("--steps", type=int, choices=TURBO, default=8)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--warp-only", action="store_true", help="only write the geometry preview, which takes seconds instead of minutes")
