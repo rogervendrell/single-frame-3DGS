@@ -1,0 +1,31 @@
+subject_definitions:
+<Subject 1> is the exact same rigid subject shown in <Picture 1> and <Picture 2>. Its geometry, proportions, materials, colors, markings, and surface details remain unchanged.
+<Picture 1> shows <Subject 1> from the direction the orbit starts from, but from a higher camera: 45 degrees above the subject's centre instead of the orbit's 5 degrees above. It is not a frame of the video.
+
+summary:
+[reference generation] ORB360_CW. A turntable-style camera orbit of <Subject 1> in front of a plain grey seamless backdrop: one full clockwise turn in 5.125000 seconds, filmed from a low, near eye-level camera 5 degrees above the subject, while the reference pictures were taken from a higher camera at 45 degrees.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1]): fully_preserved - its geometry, proportions, materials, colors, markings and surface details are retained, and it stays completely frozen.
+<Picture 1> (not a frame of [Shot 1]; seen from 0 degrees clockwise of the starting direction at 45 degrees elevation): fully_preserved - its geometry, materials and surface details define <Subject 1>; the orbit passes the same side at 5 degrees elevation.
+<Picture 2> (not a frame of [Shot 1]; seen from 180 degrees clockwise of the starting direction at 45 degrees elevation): fully_preserved - its geometry, materials and surface details define <Subject 1>; the orbit passes the same side at 5 degrees elevation.
+
+detailed_description:
+[Shot 1] The shot begins facing <Subject 1> from the same direction as <Picture 1>, but from 5 degrees elevation, lower than <Picture 1>'s 45 degrees. The camera performs exactly one smooth clockwise 360-degree orbit around the completely stationary <Subject 1>, at constant radius, constant elevation, constant focal length, constant speed, and constant framing, ending at the starting viewpoint. The subject remains perfectly rigid and stationary. No articulation, deformation, secondary motion, wind, zoom, dolly, camera roll, cuts, lighting changes, or scene changes.
+Camera: a low, near eye-level camera, 5 degrees above the subject's centre, looking down 5 degrees at it throughout the orbit. The camera is below the top of the subject, at about 68% of its height above the ground, about 3.8 times the subject's bounding radius from its centre. At the widest view the subject spans about 90% of the frame, and about 85% on average. 60 mm lens on a full-frame sensor (33.4-degree field of view), no roll, no zoom.
+The background is a plain, evenly lit grey seamless backdrop with only a soft contact shadow under the subject.
+
+All 5 milestones below belong to the same uninterrupted [Shot 1], not separate shots. The video runs at 24 fps and has 124 frames. The full turn takes 5.125000 seconds (frame 0 to frame 123), a constant 70.2 degrees per second (2.9268 degrees per frame). Angles describe camera motion clockwise as viewed from above, relative to the starting camera azimuth; the subject itself does not rotate. The camera moves continuously at constant angular speed between these milestones, without pausing, reversing or completing extra turns.
+At 0.000000 seconds (zero-based frame 0), the camera has advanced 0 degrees clockwise from its starting azimuth; it faces the same side of <Subject 1> as <Picture 1> (0 degrees), from 5 degrees elevation instead of 45.
+At 1.708333 seconds (zero-based frame 41), the camera has advanced 120 degrees clockwise from its starting azimuth.
+At 2.583333 seconds (zero-based frame 62), the camera has advanced 181.5 degrees clockwise from its starting azimuth; it faces the same side of <Subject 1> as <Picture 2> (180 degrees), from 5 degrees elevation instead of 45.
+At 3.416667 seconds (zero-based frame 82), the camera has advanced 240 degrees clockwise from its starting azimuth.
+At 5.125000 seconds (zero-based frame 123), the camera has advanced 360 degrees clockwise from its starting azimuth; it faces the same side of <Subject 1> as <Picture 1> (0 degrees), from 5 degrees elevation instead of 45.
+
+The entire subject is a single frozen three-dimensional scene throughout the shot. Every visible eyelid keeps its reference position: no blinking. Each eye keeps a fixed gaze relative to the head and never tracks the moving camera. Facial expression, mouth, head, hands, feet and body pose remain unchanged. Hair strands, clothing, ribbons, accessories and loose parts are rigidly fixed in the same positions. There is no breathing, sway, settling or secondary motion. Only the camera changes position. Camera radius, elevation, focal length and look-at point stay fixed. Lighting stays fixed in world space; normal viewpoint-dependent shading and reflections remain physically consistent.
+
+overall_soundscape:
+N/A
+
+non_diegetic_music:
+N/A

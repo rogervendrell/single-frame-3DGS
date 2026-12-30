@@ -1,0 +1,14 @@
+# personal: photos, videos, splats
+/projects/
+/splats/
+
+# installed by setup.sh
+/ComfyUI/
+/venv/
+/tools/
+
+# leftovers
+/target/
+__pycache__/
+*.log
+*.tmp
