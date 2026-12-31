@@ -16,7 +16,7 @@ A video model films a full turn around the person, and a first splat is trained 
    - *Guided by: the main orbit's video* is the older method. It needs no splat, but is slower, smaller, and reliable only from −20° to +30°.
    - *Or run everything automatically* queues all rounds at once, with heights you choose. Nobody checks the orbits in between, so look at the main orbit closely first.
 5. **Splat.** Tick the orbits to use and train. You can come back later, add orbits, and train again: each splat is a separate version. View it in the page or download the `.ply`.
-6. **Files.** Shows what takes up space. Delete working files, single items, or everything except the splats.
+6. **Files.** Shows what takes up space and opens the project's folder in your file manager. Delete working files, single items, or everything except the splats.
 
 Each photo is a project. The pencil and bin next to its name in the left column rename it or delete it completely.
 

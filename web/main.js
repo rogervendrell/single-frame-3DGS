@@ -678,7 +678,7 @@ function splatView() {
 // ---------- files ----------
 function filesView() {
   const KIND = { splat: ["Splat", "The result. Keep this."], work: ["Working files of a splat", "Only needed while training. Safe to delete."], frames: ["Frames", "Needed to train new splats with this orbit."], video: ["Video", "Needed to watch the orbit, and to make extra orbits from a main one."] };
-  const picked = new Set(), table = h("table"), total = h("p", { class: "num" }, "Measuring the files"), del = h("button", { disabled: true }, "Delete selected");
+  const picked = new Set(), table = h("table"), total = h("p", { class: "num" }, "Measuring the files"), folder = h("span", { class: "dim small", style: "overflow-wrap:anywhere" }), del = h("button", { disabled: true }, "Delete selected");
   let F = null, last = "", loading = false;
   const nameOf = (g) => {
     if (g.kind === "splat" || g.kind === "work") return `Splat ${P.splats.findIndex((s) => s.id === g.item) + 1}`;
@@ -703,6 +703,7 @@ function filesView() {
     for (const id of [...picked]) if (!F.groups.some((g) => g.id === id)) picked.delete(id);
     const sum = F.groups.filter((g) => picked.has(g.id)).reduce((a, g) => a + g.bytes, 0);
     total.textContent = `This project uses ${bytes(F.total)}, of which ${bytes(F.photo)} is the photo and cut-out.`;
+    folder.textContent = F.folder;
     del.textContent = picked.size ? `Delete selected (${bytes(sum)})` : "Delete selected"; del.disabled = !picked.size;
     const rows = F.groups.map((g) => {
       const c = h("input", { type: "checkbox", checked: picked.has(g.id), "aria-label": `Select ${nameOf(g)} ${KIND[g.kind][0]}`, onchange: () => { c.checked ? picked.add(g.id) : picked.delete(g.id); paint(); } });
@@ -713,7 +714,7 @@ function filesView() {
   del.onclick = act(() => { const s = F.groups.filter((g) => picked.has(g.id)); return remove(s.map((g) => g.id), "Delete the selected files?", s.map((g) => `${nameOf(g)}: ${KIND[g.kind][0].toLowerCase()}`).join("; ") + ". This can't be undone."); });
   const ofKind = (...k) => (F?.groups || []).filter((g) => k.includes(g.kind)).map((g) => g.id);
   return {
-    el: h("div", { class: "stack" }, total, h("div", { class: "row" },
+    el: h("div", { class: "stack" }, h("div", { class: "row" }, h("button", { onclick: act(() => api(`projects/${P.id}/open`, {})) }, "Open project folder"), folder), total, h("div", { class: "row" },
       h("button", { onclick: act(() => remove(ofKind("work"), "Delete the working files?", "Splats and orbits stay. Nothing you can see in this interface is lost.")) }, "Delete working files"),
       h("button", { onclick: act(() => remove(ofKind("work", "frames"), "Keep videos and splats only?", "The orbit frames are deleted. You can still watch the orbits, but not use them in new splats.")) }, "Keep videos and splats"),
       h("button", { onclick: act(async () => {

@@ -740,7 +740,23 @@ async def files(req):
     p = Project(req.match_info["pid"])
     groups = await asyncio.to_thread(file_groups, p)
     total = await asyncio.to_thread(du, p.dir)
-    return web.json_response({"groups": [{k: g[k] for k in ("id", "kind", "item", "bytes")} for g in groups], "total": total, "photo": total - sum(g["bytes"] for g in groups)})
+    return web.json_response({"groups": [{k: g[k] for k in ("id", "kind", "item", "bytes")} for g in groups], "total": total, "photo": total - sum(g["bytes"] for g in groups), "folder": str(p.dir)})
+
+
+@routes.post("/api/projects/{pid}/open")
+async def open_folder(req):
+    """Show the project's folder in the file manager. The page can't do that itself, but this server runs on the same computer."""
+    p = Project(req.match_info["pid"])
+    try:
+        proc = await asyncio.create_subprocess_exec("xdg-open", str(p.dir), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        code = await asyncio.wait_for(proc.wait(), 5)
+    except asyncio.TimeoutError:  # some file managers keep this command running for as long as they are open
+        code = 0
+    except FileNotFoundError:
+        code = 1
+    if code:
+        raise Bad(f"The file manager could not be opened. The folder is {p.dir}")
+    return web.json_response({})
 
 
 @routes.post("/api/projects/{pid}/files/delete")
